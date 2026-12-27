@@ -1,0 +1,5 @@
+# Tests.js stays on this computer. Online, a stranger could run it and lock the owner out.
+**/**
+!appsscript.json
+!*.js
+Tests.js
