@@ -56,6 +56,22 @@ function tgSame_(a, b) {
   return d === 0;
 }
 
+/**
+ * The one place that talks to Telegram. Google's own connection errors can contain the full address,
+ * and the address contains the bot token, so that text is never passed on.
+ */
+function tgFetch_(req) {
+  try {
+    if (typeof TG_FETCH_OVERRIDE_ === 'function') return TG_FETCH_OVERRIDE_(req);
+    const opt = { method: req.method, muteHttpExceptions: true };
+    if (req.contentType) opt.contentType = req.contentType;
+    if (req.payload) opt.payload = req.payload;
+    return UrlFetchApp.fetch(req.url, opt);
+  } catch (e) {
+    throw new Error('Could not reach Telegram. Please try again in a minute.');
+  }
+}
+
 /** Telegram Bot API call. The token is never logged or returned in an error. */
 function tgCall_(method, payload) {
   const token = tgProp_('TELEGRAM_BOT_TOKEN');
@@ -64,8 +80,7 @@ function tgCall_(method, payload) {
     url: TG_API_ + 'bot' + token + '/' + method, method: 'post', contentType: 'application/json',
     payload: JSON.stringify(payload || {}), muteHttpExceptions: true
   };
-  const resp = (typeof TG_FETCH_OVERRIDE_ === 'function') ? TG_FETCH_OVERRIDE_(req)
-    : UrlFetchApp.fetch(req.url, { method: 'post', contentType: req.contentType, payload: req.payload, muteHttpExceptions: true });
+  const resp = tgFetch_(req);
   const text = resp.getContentText();
   let data = null;
   try { data = JSON.parse(text); } catch (e) { data = null; }
@@ -82,8 +97,7 @@ function tgDownload_(fileId) {
   const info = tgCall_('getFile', { file_id: fileId });
   if (info.file_size && info.file_size > TG_MAX_FILE_BYTES_) throw new Error('That file is too big (over 8 MB). Please send a smaller one.');
   const url = TG_API_ + 'file/bot' + token + '/' + info.file_path;
-  const resp = (typeof TG_FETCH_OVERRIDE_ === 'function') ? TG_FETCH_OVERRIDE_({ url: url, method: 'get' })
-    : UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+  const resp = tgFetch_({ url: url, method: 'get' });
   if (resp.getResponseCode() !== 200) throw new Error('Could not download the file from Telegram.');
   const bytes = resp.getContent();
   if (bytes.length > TG_MAX_FILE_BYTES_) throw new Error('That file is too big (over 8 MB). Please send a smaller one.');
@@ -460,6 +474,7 @@ function tgHandleImage_(chatId, fileId, mime) {
   const id = Utilities.getUuid().replace(/-/g, '').substring(0, 8).toLowerCase();
   tgCachePut_('tg_ss_' + id, {
     extracted: ex,
+    warnings: res.warnings || [],
     cands: cands.map(c => ({ student_code: c.student_code, full_name: c.full_name, known: (c.reasons || []).some(r => String(r).indexOf('You saved') === 0) }))
   }, 3600);
 
@@ -485,8 +500,15 @@ function tgPickShotStudent_(chatId, msgId, id, idx) {
   const st = tgCacheGet_('tg_ss_' + id);
   if (!st || !st.cands[idx]) { tgEdit_(chatId, msgId, 'That screenshot request expired. Please send the picture again.'); return; }
   if (!tgClaim_('tg_ssp_' + id, 3600)) return;                 // one proposal per screenshot
-  const c = st.cands[idx], ex = st.extracted || {};
-  tgEdit_(chatId, msgId, 'Chosen: ' + c.full_name + '. Preparing the payment…');
+  try { tgPickShotGo_(chatId, st, st.cands[idx]); }
+  catch (e) { CacheService.getScriptCache().remove('tg_ssp_' + id); throw e; }   // no card was sent: let the owner tap again
+  // The buttons go away only now, so they are still there if something above failed.
+  try { tgEdit_(chatId, msgId, 'Chosen: ' + st.cands[idx].full_name + '.'); } catch (e) { Logger.log('Could not remove the buttons: ' + e.message); }
+}
+
+function tgPickShotGo_(chatId, st, c) {
+  tgTyping_(chatId);
+  const ex = st.extracted || {};
   const prop = proposeFromScreenshot({ student_code: c.student_code, amount: ex.amount, date: ex.date, reference: ex.reference }, tgOwnerEmail_());
   const items = [];
   if (ex.payer_name) items.push({ type: 'NAME', value: ex.payer_name });
@@ -495,6 +517,8 @@ function tgPickShotStudent_(chatId, msgId, id, idx) {
   if (items.length && !c.known) {
     tgCachePut_('tg_alias_' + prop.token, { items: items, student_code: c.student_code, student_name: c.full_name, payer: ex.payer_name || ex.payer_upi || ex.payer_mobile }, 7200);
   }
+  // Show the picture's warnings again on the card that has the Approve button.
+  prop.warnings = (st.warnings || []).concat(prop.warnings || []).filter((w, i, all) => all.indexOf(w) === i);
   tgSendProposal_(chatId, prop);
 }
 
@@ -522,8 +546,7 @@ function tgSendDocument_(chatId, blob, caption) {
   const token = tgProp_('TELEGRAM_BOT_TOKEN');
   if (!token) throw new Error('TELEGRAM_BOT_TOKEN is not set in Script Properties.');
   const req = { url: TG_API_ + 'bot' + token + '/sendDocument', method: 'post', payload: { chat_id: String(chatId), caption: caption || '', document: blob }, muteHttpExceptions: true };
-  const resp = (typeof TG_FETCH_OVERRIDE_ === 'function') ? TG_FETCH_OVERRIDE_(req)
-    : UrlFetchApp.fetch(req.url, { method: 'post', payload: req.payload, muteHttpExceptions: true });
+  const resp = tgFetch_(req);
   let data = null;
   try { data = JSON.parse(resp.getContentText()); } catch (e) { data = null; }
   if (resp.getResponseCode() !== 200 || !data || !data.ok) {

@@ -239,6 +239,26 @@ function countSamePayments_(studentCode, payment) {
   ).length;
 }
 
+/** The reference without spaces, capitals or the "(Moved from ...)" note, so "UTR 77" and "utr77" are the same. */
+function referenceKey_(ref) {
+  return String(ref === null || ref === undefined ? '' : ref).replace(/\s*\(Moved from [^)]*\)/g, '').replace(/\s/g, '').toLowerCase();
+}
+
+/** Payments of ANY student that carry this reference (cancelled ones do not count). */
+function sameReferencePayments_(ref) {
+  const key = referenceKey_(ref);
+  if (!key) return [];
+  return getAllRows_(SH.PAYMENTS).filter(r => referenceKey_(r[COL.PAYMENTS.REFERENCE - 1]) === key &&
+    r[COL.PAYMENTS.METHOD - 1] !== 'VOID' && !String(r[COL.PAYMENTS.PAYMENT_ID - 1]).startsWith('VOID'));
+}
+
+function sameReferenceText_(paymentRow) {
+  const code = paymentRow[COL.PAYMENTS.STUDENT_CODE - 1];
+  const row = getStudentRow_(code);
+  return 'A payment with this reference is already recorded for ' + (row ? row[COL.STUDENTS.FULL_NAME - 1] : code) +
+    ' (Rs ' + paymentRow[COL.PAYMENTS.AMOUNT - 1] + ' on ' + fmtDate_(paymentRow[COL.PAYMENTS.DATE - 1]) + '). It may be the same payment.';
+}
+
 /**
  * Stop if the books changed after this proposal was prepared, for example when a second
  * approval card for the same dues was approved first. Call only while holding the script lock.
@@ -246,6 +266,9 @@ function countSamePayments_(studentCode, payment) {
 function assertProposalStillValid_(proposal) {
   if (isDuplicatePayment_(proposal.student_code, proposal.payment)) {
     throw new Error('DUPLICATE PAYMENT DETECTED: this payment is already recorded. Nothing new was saved.');
+  }
+  if (proposal.same_references !== undefined && sameReferencePayments_(proposal.payment.reference).length > proposal.same_references) {
+    throw new Error(`Reference ${proposal.payment.reference} was just recorded on another payment. Nothing new was saved. If this really is a second payment, please prepare it again.`);
   }
   const outstanding = {};
   getChargesForStudent_(proposal.student_code).forEach(c => { outstanding[c.charge_id] = c.outstanding; });
@@ -367,6 +390,8 @@ function proposePayment(p) {
   if (samePayments > 0) {
     warnings.push(`Rs ${p.amount} on ${p.date} is already recorded for this student. Approve only if this is another payment.`);
   }
+  const sameRefs = sameReferencePayments_(p.reference);
+  if (sameRefs.length > 0) warnings.push(sameReferenceText_(sameRefs[0]));
   if (p.amount > FEE.TUITION * 12) {
     warnings.push(`Unusual amount: Rs ${p.amount} is more than 12 months of tuition. Please confirm.`);
   }
@@ -385,6 +410,7 @@ function proposePayment(p) {
     pending_items_table    : pendingItemsTable,
     advance_charges_created: advanceCreated,
     same_payments          : samePayments,
+    same_references        : sameRefs.length,
     warnings,
     expires_at             : expiresAt
   };

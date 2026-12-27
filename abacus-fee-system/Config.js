@@ -616,6 +616,9 @@ function assertValidPeriod_(s) {
  */
 function assertValidDate_(s) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) throw new Error(`Invalid date "${s}". Expected YYYY-MM-DD.`);
+  const [y, m, d] = s.split('-').map(Number);
+  // A day that does not exist (like 2026-02-30) rolls over to another date, so it no longer matches.
+  if (new Date(Date.UTC(y, m - 1, d)).toISOString().slice(0, 10) !== s) throw new Error(`Invalid date "${s}". That day does not exist.`);
 }
 
 // ============================================================

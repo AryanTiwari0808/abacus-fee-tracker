@@ -45,7 +45,7 @@ function cleanScreenshotFields_(raw) {
   if (!isFinite(amount) || amount <= 0 || Math.round(amount) !== amount || amount > 1000000) amount = null;
   let date = s(raw.date);
   try { assertValidDate_(date); } catch (e) { date = ''; }
-  const st = String(raw.payment_status || 'UNKNOWN').toUpperCase();
+  const st = String(raw.payment_status || 'UNKNOWN').trim().toUpperCase();
   let mobile = String(raw.payer_mobile || '').replace(/[^0-9]/g, '');
   mobile = mobile.length >= 10 ? mobile.slice(-10) : '';
   return {
@@ -192,6 +192,7 @@ function judgeScreenshot_(f) {
   }
   if (!f.amount) return Object.assign(base, { status: 'NO_AMOUNT', message: 'I could not read the amount clearly. Please use the Pay button or type it in chat.' });
 
+  if (f.status !== 'SUCCESS') warnings.push('I could not see that this payment was successful. Check that the money arrived before approving.');
   const today = fmtDate_(new Date());
   if (!f.date) { f.date = today; warnings.push('The date was not visible, so today is used.'); }
   else if (f.date > today) { warnings.push('The screenshot date is in the future, so today is used.'); f.date = today; }
@@ -200,12 +201,9 @@ function judgeScreenshot_(f) {
     if (days > 45) warnings.push('This payment is ' + Math.round(days) + ' days old. Check the date before approving.');
   }
   if (f.reference) {
-    const dup = getAllRows_(SH.PAYMENTS).find(r => String(r[COL.PAYMENTS.REFERENCE - 1]).replace(/\s/g, '').toLowerCase() === f.reference.toLowerCase() &&
-      r[COL.PAYMENTS.METHOD - 1] !== 'VOID' && !String(r[COL.PAYMENTS.PAYMENT_ID - 1]).startsWith('VOID'));
+    const dup = sameReferencePayments_(f.reference)[0];
     if (dup) {
-      const code = dup[COL.PAYMENTS.STUDENT_CODE - 1];
-      const row = getStudentRow_(code);
-      warnings.push('A payment with this reference is already recorded for ' + (row ? row[COL.STUDENTS.FULL_NAME - 1] : code) + ' (Rs ' + dup[COL.PAYMENTS.AMOUNT - 1] + ' on ' + fmtDate_(dup[COL.PAYMENTS.DATE - 1]) + '). It may be the same payment.');
+      warnings.push(sameReferenceText_(dup));
       base.duplicate = true;
     }
   }

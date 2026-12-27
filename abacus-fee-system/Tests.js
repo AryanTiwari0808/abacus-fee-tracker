@@ -1651,6 +1651,65 @@ function testT20_Screenshot() {
       assertEqual_(read().candidates[0].student_code, 'TSTK09', 'alias moved with the new ID');
       assertEqual_(/READ_SCREENSHOT/.test(getAllRows_(SH.AUDIT_LOG).map(r => r.join('|')).join('\n')), true, 'audited');
     });
+
+    runTest_('T-20g: a payment that is not clearly successful warns; impossible dates are never used', () => {
+      ['UNKNOWN', '', 'FAILURE', 'Declined', 'PROCESSING'].forEach(s => {
+        reply = shot({ payer_name: 'Kumar', payment_status: s });
+        assertEqual_(/could not see that this payment was successful/.test(read().warnings.join(' ')), true, 'warned for "' + s + '"');
+      });
+      reply = shot({ payment_status: ' failed ' }); assertEqual_(read().status, 'NOT_PAID', 'extra spaces ignored');
+      ['2026-02-30', '2026-00-10', '2026-11-31', '0000-00-00'].forEach(d => {
+        assertRaises_(() => assertValidDate_(d), 'Invalid date');
+        reply = shot({ payer_name: 'Kumar', date: d });
+        const r = read();
+        assertEqual_(r.extracted.date, fmtDate_(new Date()), d + ' replaced by today');
+        assertEqual_(r.warnings.length, 1, 'warned');
+      });
+      assertValidDate_('2028-02-29');
+    });
+
+    runTest_('T-20h: one reference on two cards is saved once; a later card carries a warning', () => {
+      const today = fmtDate_(new Date());
+      const card = (code, ref) => proposeFromScreenshot({ student_code: code, amount: 100, date: today, reference: ref }, 'Owner');
+      const a = card('TSTK01', 'UTR880001'), b = card('TSTK02', 'utr 880001');
+      const done = commit(a.token, 'Owner');
+      const n = getAllRows_(SH.PAYMENTS).length;
+      assertRaises_(() => commit(b.token, 'Owner'), 'just recorded on another payment');
+      assertEqual_(getAllRows_(SH.PAYMENTS).length, n, 'second one not saved');
+      assertEqual_(/already recorded for Harsh Ravi Kumar/.test(card('TSTK02', 'UTR880001').warnings.join(' ')), true, 'later card warns');
+      cancelPayment(done.payment_id, 'test', 'Owner');
+      assertEqual_(card('TSTK02', 'UTR880001').same_references, 0, 'a cancelled payment does not count');
+    });
+
+    runTest_('T-20i: Telegram: token never leaks; a failed student tap can be repeated; warnings are on the Approve card', () => {
+      const oldToken = props.getProperty('TELEGRAM_BOT_TOKEN');
+      props.setProperty('TELEGRAM_BOT_TOKEN', '1:FAKE-BOT-TOKEN');
+      let failOn = ''; const msgs = [];
+      TG_FETCH_OVERRIDE_ = req => {
+        const method = req.url.split('/').pop();
+        if (method === failOn) throw new Error('Address unavailable: ' + req.url);
+        if (method === 'sendMessage') msgs.push(JSON.parse(req.payload));
+        return fakeHttp_(200, { ok: true, result: { message_id: 1 } });
+      };
+      try {
+        failOn = 'getFile';
+        let text = '';
+        try { tgDownload_('f'); } catch (e) { text = e.message; }
+        assertEqual_(/Could not reach Telegram/.test(text) && text.indexOf('FAKE-BOT-TOKEN') < 0, true, 'plain error without the token');
+        const id = 'aa' + Utilities.getUuid().replace(/-/g, '').substring(0, 6);
+        tgCachePut_('tg_ss_' + id, { extracted: { amount: 100, date: fmtDate_(new Date()), reference: '' }, warnings: ['OLD PICTURE'], cands: [{ student_code: 'TSTK01', full_name: 'Harsh Ravi Kumar' }] }, 600);
+        failOn = 'sendMessage';
+        assertRaises_(() => tgPickShotStudent_('1', 1, id, 0), 'Could not reach Telegram');
+        failOn = '';
+        tgPickShotStudent_('1', 1, id, 0);
+        tgPickShotStudent_('1', 1, id, 0);
+        assertEqual_(msgs.length, 1, 'repeat works, and only one card is made');
+        assertEqual_(/OLD PICTURE/.test(msgs[0].text), true, 'warning repeated on the card');
+      } finally {
+        TG_FETCH_OVERRIDE_ = null;
+        if (oldToken === null) props.deleteProperty('TELEGRAM_BOT_TOKEN'); else props.setProperty('TELEGRAM_BOT_TOKEN', oldToken);
+      }
+    });
   } finally {
     CHAT_FETCH_OVERRIDE_ = null;
     if (oldKey === null) props.deleteProperty('GEMINI_API_KEY'); else props.setProperty('GEMINI_API_KEY', oldKey);
