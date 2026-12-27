@@ -2,6 +2,10 @@
 /*
 !/.gitignore
 !/README.md
+!/.nojekyll
+!/demo/
+/demo/*
+!/demo/index.html
 
 !/abacus-fee-system/
 /abacus-fee-system/*

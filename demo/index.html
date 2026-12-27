@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Abacus Fee Tracker: demo</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; flex-direction: column; font: 15px/1.4 system-ui, sans-serif; background: #131316; color: #f4f4f6; }
+  p { margin: 0; padding: 8px 16px; text-align: center; }
+  a { color: inherit; }
+  iframe { flex: 1; border: 0; width: 100%; background: #ecedef; }
+</style>
+</head>
+<body>
+<p id="note">Loading the demo…</p>
+<iframe id="app" title="Abacus fee dashboard"></iframe>
+<script>
+// Runs the real app code in this page, on a pretend Google with invented students (../ui-preview). Nothing is sent anywhere.
+const APP = 'Config Adjustments Audit Backup Charges Chat Competitions Discounts Dues Events FreshStart Levels Payments PdfReport Prospects Realimport Reports Screenshot Students Telegram TelegramActions TelegramComp Timers WebApp'
+  .split(' ').map(n => n + '.js');
+
+(async () => {
+  const text = async url => { const r = await fetch(url); if (!r.ok) throw Error(url + ': ' + r.status); return r.text(); };
+  const files = {};
+  const [gas, seed] = await Promise.all([text('../ui-preview/gas.js'), text('../ui-preview/seed.js'),
+    ...APP.map(async f => { files[f] = await text('../abacus-fee-system/' + f); })]);
+
+  // The few Node.js parts that gas.js and seed.js use.
+  const node = {
+    fs: { readdirSync: () => APP, readFileSync: f => files[f] },
+    path: { join: (dir, f) => f },
+    crypto: { randomUUID: () => crypto.randomUUID() },
+    vm: {
+      createContext() {},
+      runInContext(code, ctx) {
+        if (!ctx.evaluate) ctx.evaluate = new Function('ctx', 'with (ctx) {' + code + '\n;return code => eval(code); }')(ctx);
+        else return ctx.evaluate(code);
+      }
+    }
+  };
+  const run = (code, need) => { const module = {}; new Function('module', 'require', code)(module, need); return module.exports; };
+  const { OWNER, build } = run(seed, name => run(gas, n => node[n]));
+  const app = build('', OWNER, true);
+
+  // Stands in for google.script.run: every call goes to the app code above.
+  const runner = (ok, bad) => new Proxy({}, { get: (_, fn) =>
+    fn === 'withSuccessHandler' ? f => runner(f, bad) :
+    fn === 'withFailureHandler' ? f => runner(ok, f) :
+    (...args) => setTimeout(() => {
+      let v;
+      if (fn === 'apiChat') return ok({ reply: 'The AI chat needs a private key, so it is off in this demo.', proposal: null, clarification: null, form_action: null });
+      try { v = app.run(`${fn}(...${JSON.stringify(args)})`); } catch (e) { if (bad) bad(new Error('Error: ' + e.message)); return; }
+      if (ok) ok(v === undefined ? null : JSON.parse(JSON.stringify(v)));
+    }, 150) });
+  window.google = { script: { get run() { return runner(); } } };
+
+  document.getElementById('app').srcdoc = app.run('doGet({})').html.replace('<head>', '<head><script>window.google = parent.google<\/script>');
+  document.getElementById('note').innerHTML = 'Demo with made-up students. Changes disappear when you refresh. <a href="https://github.com/AryanTiwari0808/abacus-fee-tracker">See the code</a>';
+})().catch(e => { document.getElementById('note').textContent = 'The demo could not start: ' + e.message; });
+</script>
+</body>
+</html>
