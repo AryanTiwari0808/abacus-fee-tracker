@@ -1651,6 +1651,139 @@ function testT20_Screenshot() {
       assertEqual_(read().candidates[0].student_code, 'TSTK09', 'alias moved with the new ID');
       assertEqual_(/READ_SCREENSHOT/.test(getAllRows_(SH.AUDIT_LOG).map(r => r.join('|')).join('\n')), true, 'audited');
     });
+
+    runTest_('T-20g: a payment status that is not SUCCESS is stopped or warned about', () => {
+      ['FAILED ', 'failure', 'Declined', 'UNSUCCESSFUL', 'PROCESSING'].forEach(st => {
+        reply = shot({ payment_status: st }); assertEqual_(read().status, 'NOT_PAID', st);
+      });
+      ['', 'UNKNOWN', 'Processed'].forEach(st => {
+        reply = shot({ payment_status: st }); const r = read();
+        assertEqual_(r.status, 'OK', 'still usable'); assertEqual_(/could not see that this payment succeeded/.test(r.warnings.join(' ')), true, 'warned: ' + st);
+      });
+      reply = shot({ payment_status: ' success ' }); assertEqual_(read().warnings.length, 0, 'success has no warning');
+    });
+
+    runTest_('T-20h: dates that do not exist are refused', () => {
+      ['2026-02-30', '2026-00-10', '2026-11-31', '2026-06-99', '0000-00-00', '2027-02-29'].forEach(d => assertRaises_(() => assertValidDate_(d), 'Invalid date'));
+      ['2028-02-29', '2026-12-31', '2026-01-01'].forEach(d => assertValidDate_(d));
+      reply = shot({ date: '2026-11-31' }); const r = read();
+      assertEqual_(r.extracted.date, fmtDate_(new Date()), 'today is used'); assertEqual_(r.warnings.length, 1, 'warned');
+    });
+
+    runTest_('T-20i: one screenshot, two cards: the second approval is stopped; a real shared payment can still be saved', () => {
+      const make = code => proposeFromScreenshot({ student_code: code, amount: 300, date: fmtDate_(new Date()), reference: 'UTR 20I' }, 'Owner');
+      const count = () => getAllRows_(SH.PAYMENTS).filter(r => String(r[COL.PAYMENTS.REFERENCE - 1]) === 'UTR 20I').length;
+      const a = make('TSTK01'), b = make('TSTK02');
+      commit(a.token, 'Owner');
+      assertRaises_(() => commit(b.token, 'Owner'), 'same reference');
+      assertEqual_(count(), 1, 'saved once');
+      const again = make('TSTK02');                          // brother or sister paid in the same transfer
+      assertEqual_(/already recorded for Harsh Ravi Kumar/.test(again.warnings.join(' ')), true, 'the card warns');
+      commit(again.token, 'Owner');
+      assertEqual_(count(), 2, 'owner approved after the warning');
+      const old = proposeFromScreenshot({ student_code: 'TSTK01', amount: 10, date: '2026-09-02', warnings: ['Very old.', 'Very old.'] }, 'Owner');
+      assertEqual_(old.warnings.filter(w => w === 'Very old.').length, 1, 'warnings from the picture reach the card once');
+    });
+
+    runTest_('T-20j: a broken connection never shows the bot token', () => {
+      const oldTok = props.getProperty('TELEGRAM_BOT_TOKEN'); props.setProperty('TELEGRAM_BOT_TOKEN', 'SECRET-TOKEN-1');
+      TG_FETCH_OVERRIDE_ = req => { throw new Error('Address unavailable: ' + req.url); };
+      try {
+        [() => tgCall_('getMe', {}), () => tgSendDocument_(1, 'x', ''), () => tgDownload_('f')].forEach(fn => {
+          let msg = ''; try { fn(); } catch (e) { msg = e.message; }
+          assertEqual_(msg, 'Could not reach Telegram. Please try again.', 'plain message');
+        });
+        TG_FETCH_OVERRIDE_ = req => { if (/getFile/.test(req.url)) return fakeHttp_(200, { ok: true, result: { file_path: 'a.jpg' } }); throw new Error('Address unavailable: ' + req.url); };
+        assertRaises_(() => tgDownload_('f'), 'Could not reach Telegram');
+      } finally { TG_FETCH_OVERRIDE_ = null; if (oldTok === null) props.deleteProperty('TELEGRAM_BOT_TOKEN'); else props.setProperty('TELEGRAM_BOT_TOKEN', oldTok); }
+    });
+
+    runTest_('T-20k: after a short error the student button works again; a double tap still makes one card', () => {
+      const oldTok = props.getProperty('TELEGRAM_BOT_TOKEN'); props.setProperty('TELEGRAM_BOT_TOKEN', 'SECRET-TOKEN-1');
+      let down = true, sent = 0, edits = 0;
+      TG_FETCH_OVERRIDE_ = req => {
+        if (/sendMessage/.test(req.url)) { if (down) throw new Error('network'); sent++; }
+        if (/editMessageText/.test(req.url)) edits++;
+        return fakeHttp_(200, { ok: true, result: { message_id: 5 } });
+      };
+      const id = Utilities.getUuid().replace(/-/g, '').substring(0, 8);
+      try {
+        tgCachePut_('tg_ss_' + id, { extracted: { amount: 20, date: fmtDate_(new Date()), reference: '' }, warnings: ['Check this.'], cands: [{ student_code: 'TSTK01', full_name: 'Harsh Ravi Kumar', known: true }] }, 600);
+        assertRaises_(() => tgPickShotStudent_(1, 5, id, 0), 'Could not reach Telegram');
+        assertEqual_(edits, 0, 'the buttons are still there');
+        down = false;
+        tgPickShotStudent_(1, 5, id, 0); tgPickShotStudent_(1, 5, id, 0);
+        assertEqual_(sent, 1, 'one card');
+      } finally { TG_FETCH_OVERRIDE_ = null; if (oldTok === null) props.deleteProperty('TELEGRAM_BOT_TOKEN'); else props.setProperty('TELEGRAM_BOT_TOKEN', oldTok); }
+    });
+
+    runTest_('T-20l: the same screenshot after its payment was moved still warns; the move itself does not', () => {
+      const make = code => proposeFromScreenshot({ student_code: code, amount: 300, date: fmtDate_(new Date()), reference: 'UTR 20L' }, 'Owner');
+      const warned = p => /payment with this reference/.test(p.warnings.join(' '));
+      const first = commit(make('TSTK01').token, 'Owner').payment_id;
+      assertEqual_(warned(previewMovePayment(first, 'TSTK02').target_proposal), false, 'no false warning while moving');
+      const second = movePayment(first, 'TSTK02', 'Wrong student', 'Owner').new_payment.payment_id;
+      assertEqual_(warned(make('TSTK02')), true, 'warned after one move');
+      movePayment(second, 'TSTK01', 'Moved back', 'Owner');
+      assertEqual_(warned(make('TSTK02')), true, 'warned after two moves');
+    });
+
+    runTest_('T-20m: amounts written with commas or a rupee sign are read; unclear ones are refused', () => {
+      const amount = v => cleanScreenshotFields_({ amount: v }).amount;
+      [['1,000', 1000], ['₹1,000', 1000], ['Rs 1000', 1000], ['Rs. 1,000.00', 1000], ['INR 500', 500], ['1,00,000', 100000], ['₹ 750/-', 750], [1000, 1000], ['1000', 1000]]
+        .forEach(x => assertEqual_(amount(x[0]), x[1], String(x[0])));
+      [true, [5], '12.50', '1,00', '1.000', '10 00', '-500', 'Rs', '500 to 600', '', null, 0, 12.5, '20,00,000'].forEach(v => assertEqual_(amount(v), null, 'refused: ' + v));
+    });
+
+    runTest_('T-20n: answers from Gemini in an unusual shape are still read, and long references keep every digit', () => {
+      const j = JSON.stringify(shot({ amount: 640 }));
+      ['Here is the result: ' + j + ' Hope it helps.', '```JSON\n' + j + '\n```', '[' + j + ']'].forEach(t => { reply = t; assertEqual_(read().extracted.amount, 640, t.substring(0, 12)); });
+      reply = '[' + j + ',' + j + ']'; assertRaises_(() => read(), 'Could not read this picture');
+      reply = JSON.stringify(shot({ reference: 'X' })).replace('"X"', '2512345678901234567891');
+      assertEqual_(read().extracted.reference, '2512345678901234567891', '22 digits');
+      assertEqual_(readScreenshot('QUJD', 'image/jpg', 'Owner').status, 'OK', 'image/jpg accepted');
+    });
+
+    runTest_('T-20o: Gemini errors are plain and never show the key; Telegram without a file address stops', () => {
+      const keep = CHAT_FETCH_OVERRIDE_, oldTok = props.getProperty('TELEGRAM_BOT_TOKEN'); let msg = '';
+      const text = fn => { try { fn(); } catch (e) { return e.message; } return ''; };
+      try {
+        CHAT_FETCH_OVERRIDE_ = () => fakeHttp_(200, '<html>busy</html>');
+        assertEqual_(/Gemini sent an answer I could not read/.test(text(read)), true, 'plain message');
+        CHAT_FETCH_OVERRIDE_ = () => fakeHttp_(400, 'bad key FAKE-KEY-123, again FAKE-KEY-123');
+        msg = text(read); assertEqual_(/HTTP 400/.test(msg) && msg.indexOf('FAKE-KEY-123') < 0, true, 'every copy of the key is hidden');
+        props.setProperty('TELEGRAM_BOT_TOKEN', 'SECRET-TOKEN-1');
+        const urls = []; TG_FETCH_OVERRIDE_ = req => { urls.push(req.url); return fakeHttp_(200, { ok: true, result: { file_id: 'f' } }); };
+        assertRaises_(() => tgDownload_('f'), 'Telegram did not give');
+        assertEqual_(urls.length, 1, 'nothing was downloaded');
+      } finally { CHAT_FETCH_OVERRIDE_ = keep; TG_FETCH_OVERRIDE_ = null; if (oldTok === null) props.deleteProperty('TELEGRAM_BOT_TOKEN'); else props.setProperty('TELEGRAM_BOT_TOKEN', oldTok); }
+    });
+
+    runTest_('T-20p: better student suggestions: short names, Miss, amounts, saved names and Hindi names', () => {
+      const add = (code, name) => addStudent({ student_code: code, full_name: name, admission_date: '2026-09-01', start_level: 'Jr1', user: 'test' });
+      const best = (name, amount) => { reply = shot({ payer_name: name, amount: amount || 7 }); return (read().candidates[0] || {}); };
+      add('TSTL01', 'Asha Joshi'); add('TSTL02', 'Om Joshi');
+      assertEqual_(best('Om Joshi').student_code, 'TSTL02', '2-letter name counts');
+      assertEqual_(best('Miss Asha Joshi').score, best('Asha Joshi').score, 'Miss is a title');
+      for (let i = 1; i <= 9; i++) add('TSTM0' + i, 'Child' + 'abcdefghi'[i - 1] + ' Quillon');
+      commit(proposePayment({ student_code: 'TSTM09', amount: 100, date: fmtDate_(new Date()), method: 'CASH', mode: 'OLDEST_FIRST' }).token, 'Owner');
+      assertEqual_(best('Papa Quillon', getOutstanding_('TSTM09')).student_code, 'TSTM09', 'the ninth owes the exact amount');
+      saveAliases([{ type: 'NAME', value: 'Om Joshi' }], 'TSTL01', '', 'Owner');
+      assertEqual_(best('Om Joshi').student_code, 'TSTL01', 'the saved payer comes first');
+      add('TSTQZ1', 'Sanjay Deshmukh'); add('TSTQZ2', 'Sanjay Kulkarni'); add('TSTQZ3', 'Maya Singh'); add('TSTQZ4', 'Amay Singh');
+      [['संजय देशमुख', 'TSTQZ1'], ['संजय कुलकर्णी', 'TSTQZ2'], ['माया सिंह', 'TSTQZ3']].forEach(x => {
+        const c = best(x[0]); assertEqual_(c.student_code, x[1], x[0]); assertEqual_(/Payer name is inside/.test(c.reasons.join(' ')), true, 'full name matched: ' + x[0]);
+      });
+    });
+
+    runTest_('T-20q: a reference already used for a demo-round advance gives a warning', () => {
+      const ev = createDemoEvent('Ref Demo', '2026-11-01', 500, 'Owner');
+      const pr = addProspect({ event_id: ev.event_id, parent_name: 'Demo Parent', advance_amount: 500, method: 'UPI', date: '2026-11-01', reference: 'ADV 555' }, 'Owner');
+      const warned = () => { reply = shot({ payer_name: 'Kumar', reference: 'adv555' }); return /advance with this reference is already recorded for Demo Parent/.test(read().warnings.join(' ')); };
+      assertEqual_(warned(), true, 'warned');
+      voidAdvance(pr.advance_id, 'typing mistake', 'Owner');
+      assertEqual_(warned(), false, 'a cancelled advance does not count');
+    });
   } finally {
     CHAT_FETCH_OVERRIDE_ = null;
     if (oldKey === null) props.deleteProperty('GEMINI_API_KEY'); else props.setProperty('GEMINI_API_KEY', oldKey);

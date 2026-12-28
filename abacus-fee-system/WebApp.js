@@ -3163,7 +3163,7 @@ function renderDashboardHtml_(data, access) {
       note.style.marginTop = '8px';
       note.textContent = 'Preparing the payment for ' + c.full_name + '…';
       bubble.appendChild(note);
-      run_('apiProposeFromScreenshot', [{ student_code: c.student_code, amount: ex.amount, date: ex.date, reference: ex.reference }], function (prop) {
+      run_('apiProposeFromScreenshot', [{ student_code: c.student_code, amount: ex.amount, date: ex.date, reference: ex.reference, warnings: res.warnings }], function (prop) {
         note.remove();
         var items = [];
         if (ex.payer_name) items.push({ type: 'NAME', value: ex.payer_name });

@@ -616,6 +616,8 @@ function assertValidPeriod_(s) {
  */
 function assertValidDate_(s) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) throw new Error(`Invalid date "${s}". Expected YYYY-MM-DD.`);
+  const d = new Date(s + 'T00:00:00Z');   // a day that does not exist (31 November) is invalid or rolls over to another day
+  if (isNaN(d.getTime()) || d.toISOString().substring(0, 10) !== s) throw new Error(`Invalid date "${s}". That day does not exist.`);
 }
 
 // ============================================================

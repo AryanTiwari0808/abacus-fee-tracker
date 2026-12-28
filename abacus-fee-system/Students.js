@@ -39,7 +39,7 @@ function transliterateDevanagari_(str) {
         const nextC = chars[i + 1];
         i++;
         if (nextC !== '्') {
-          lat += (DEVANAGARI_TRANSLIT_TABLE_[nextC] || '');
+          lat += (nextC === 'ं' ? 'a' : '') + (DEVANAGARI_TRANSLIT_TABLE_[nextC] || '');   // सं = san
         }
       } else {
         // Inherent vowel 'a' if followed by consonant
@@ -49,7 +49,7 @@ function transliterateDevanagari_(str) {
       }
       res.push(lat);
     } else {
-      res.push(DEVANAGARI_TRANSLIT_TABLE_[c] || c);
+      res.push(c === 'ं' && chars[i + 1] === 'ह' ? 'ng' : (DEVANAGARI_TRANSLIT_TABLE_[c] || c));   // सिंह = singh
     }
     i++;
   }

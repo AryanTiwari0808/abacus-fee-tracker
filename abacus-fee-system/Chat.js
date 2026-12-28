@@ -395,7 +395,7 @@ function toolGetPendingItems_(args) {
  * Tool 3: propose_payment
  * Wraps proposePayment(). Writes NOTHING.
  */
-function toolProposePayment_(args, activeUser) {
+function toolProposePayment_(args, activeUser, warnings) {
   const sc = args.student_code ? String(args.student_code).trim() : '';
   if (!sc) return { error: 'student_code is required for propose_payment.' };
 
@@ -490,7 +490,8 @@ function toolProposePayment_(args, activeUser) {
       mode               : mode,
       specific_charge_id : specificChargeId,
       custom_split       : customSplit,
-      user               : activeUser
+      user               : activeUser,
+      warnings           : warnings
     });
 
     return {
@@ -844,9 +845,10 @@ function geminiFetch_(method, path, payloadObj) {
   if (code !== 200) {
     // Never echo the key; keep the body short.
     if (code === 429) throw new Error('Gemini HTTP 429: the free quota for this model is used up. Wait, switch GEMINI_MODEL, or enable billing.');
-    throw new Error('Gemini HTTP ' + code + ': ' + String(text).replace(apiKey, '***').substring(0, 600));
+    throw new Error('Gemini HTTP ' + code + ': ' + String(text).split(apiKey).join('***').substring(0, 600));
   }
-  return JSON.parse(text);
+  try { return JSON.parse(text); }
+  catch (e) { throw new Error('Gemini sent an answer I could not read. Please try again.'); }
 }
 
 function callGeminiGenerateContent_(model, contents, tools, systemInstruction) {

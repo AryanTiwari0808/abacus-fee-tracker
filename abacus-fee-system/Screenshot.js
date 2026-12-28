@@ -34,24 +34,37 @@ function readScreenshotFields_(b64, mime) {
   const parts = cand && cand.content && cand.content.parts;
   const text = parts ? parts.filter(p => p.text).map(p => p.text).join('') : '';
   let raw;
-  try { raw = JSON.parse(String(text).replace(/^```json|^```|```$/gm, '').trim()); }
+  try {
+    // Only the {...} part: Gemini sometimes adds words, ``` marks or a list around it.
+    const json = String(text).substring(text.indexOf('{'), text.lastIndexOf('}') + 1);
+    raw = JSON.parse(json.replace(/("reference"\s*:\s*)(\d+)/, '$1"$2"'));   // a long number would lose its last digits
+  }
   catch (e) { throw new Error('Could not read this picture. Try a clearer screenshot, or use the Pay button.'); }
   return cleanScreenshotFields_(raw || {});
 }
 
+/** 1000, "1,000", "₹1,00,000", "Rs. 500/-" -> whole rupees. Anything unclear -> null. */
+function rupees_(v) {
+  if (typeof v !== 'number' && typeof v !== 'string') return null;
+  const m = /^(?:₹|rs\.?|inr)?\s*(\d+|\d{1,3}(?:,\d{2,3})*,\d{3})(?:\.00?)?(?:\s*\/-)?$/i.exec(String(v).trim());
+  const n = m ? Number(m[1].replace(/,/g, '')) : 0;
+  return n > 0 && n <= 1000000 ? n : null;
+}
+
 function cleanScreenshotFields_(raw) {
   const s = v => String(v === null || v === undefined ? '' : v).replace(/\s+/g, ' ').trim().substring(0, 80);
-  let amount = Number(raw.amount);
-  if (!isFinite(amount) || amount <= 0 || Math.round(amount) !== amount || amount > 1000000) amount = null;
   let date = s(raw.date);
   try { assertValidDate_(date); } catch (e) { date = ''; }
-  const st = String(raw.payment_status || 'UNKNOWN').toUpperCase();
+  const word = s(raw.payment_status).toUpperCase();
+  const st = word === 'SUCCESS' ? word
+    : /FAIL|DECLIN|REJECT|CANCEL|REVERS|UNSUCC/.test(word) ? 'FAILED'
+    : /PEND|PROCESSING|PROGRESS/.test(word) ? 'PENDING' : 'UNKNOWN';
   let mobile = String(raw.payer_mobile || '').replace(/[^0-9]/g, '');
   mobile = mobile.length >= 10 ? mobile.slice(-10) : '';
   return {
     is_payment: raw.is_payment_screenshot === true,
-    status: ['SUCCESS', 'FAILED', 'PENDING'].indexOf(st) >= 0 ? st : 'UNKNOWN',
-    amount: amount,
+    status: st,
+    amount: rupees_(raw.amount),
     payer_name: s(raw.payer_name),
     payer_upi: s(raw.payer_upi_id).toLowerCase(),
     payer_mobile: mobile,
@@ -102,13 +115,19 @@ function saveAliases(items, studentCode, relation, user) {
 
 // ── matching ──
 
-const PAYER_TITLES_ = ['mr', 'mrs', 'ms', 'shri', 'shree', 'smt', 'sau', 'dr', 'kumari', 'mast', 'master'];
+const PAYER_TITLES_ = ['mr', 'mrs', 'ms', 'miss', 'shri', 'shree', 'smt', 'sau', 'dr', 'kumari', 'mast', 'master'];
 function nameTokens_(s) {
   return normalizeName_(s).replace(/[^a-z0-9 ]/g, ' ').split(' ').filter(t => t.length >= 2 && PAYER_TITLES_.indexOf(t) < 0);
 }
 
 /**
- * Score every student that could be the one. Plain rules, no AI:
+ * Hindi spelling does not show which "a" is silent (देशमुख reads "deshamukh"), so when a name is in Hindi
+ * the words are compared without the "a"s after the first letter.
+ */
+function looseWord_(t) { return t.charAt(0) + t.substring(1).replace(/a/g, ''); }
+
+/**
+ * Score every student that could be the one. Plain rules, no AI. Students with a saved payer come first, then by score:
  *  saved UPI/mobile alias +100, saved name alias +80, each shared name word +30 (full name inside the other +30),
  *  amount equals everything owed +25, equals one pending item +15, a whole number of months of tuition +10, nothing owed -15.
  */
@@ -129,19 +148,18 @@ function matchPayer_(f) {
       }
     });
     if (pt.length) {
-      const st = nameTokens_(s.full_name);
-      const shared = pt.filter(t => t.length >= 3 && st.indexOf(t) >= 0);
+      const word = /[\u0900-\u097F]/.test(f.payer_name + s.full_name) ? looseWord_ : t => t;
+      const st = nameTokens_(s.full_name).map(word);
+      const shared = pt.filter(t => st.indexOf(word(t)) >= 0);
       if (shared.length) {
         score += 30 * shared.length;
         reasons.push((pt.length === shared.length && pt.length > 1 ? 'Payer name is inside the student name' : 'Shares the name "' + shared.join(' ') + '"'));
         if (pt.length >= 2 && shared.length === pt.length) score += 30;
       }
     }
-    if (score > 0) out.push({ s: s, score: score, reasons: reasons });
+    if (score > 0) out.push({ s: s, score: score, reasons: reasons, saved: reasons.some(r => /^You saved/.test(r)) });
   });
-  out.sort((a, b) => b.score - a.score);
-  const top = out.slice(0, 8);
-  top.forEach(c => {
+  out.forEach(c => {
     const owed = getOutstanding_(c.s.student_code);
     c.owed = owed;
     if (f.amount) {
@@ -152,8 +170,8 @@ function matchPayer_(f) {
       else if (f.amount % monthlyFeeOrNull_(getStudentRow_(c.s.student_code)) === 0 && f.amount <= owed) { c.score += 10; c.reasons.push('A whole number of months of tuition'); }
     }
   });
-  top.sort((a, b) => b.score - a.score);
-  const result = top.slice(0, 5).map(c => ({
+  out.sort((a, b) => (b.saved - a.saved) || (b.score - a.score));
+  const result = out.slice(0, 5).map(c => ({
     student_code: c.s.student_code, full_name: c.s.full_name, current_level: c.s.current_level,
     status: c.s.status, outstanding: c.owed, score: c.score, reasons: c.reasons
   }));
@@ -171,7 +189,7 @@ function inrText_(n) { return 'Rs ' + Number(n).toLocaleString('en-IN'); }
 function readScreenshot(b64, mime, user) {
   assertOwner_('readScreenshot');
   user = user || currentUser_();
-  mime = String(mime || '').toLowerCase();
+  mime = String(mime || '').toLowerCase().replace('image/jpg', 'image/jpeg');
   if (['image/jpeg', 'image/png', 'image/webp'].indexOf(mime) < 0) throw new Error('Please send a JPG, PNG or WebP picture.');
   b64 = String(b64 || '');
   if (!b64) throw new Error('No picture received.');
@@ -199,26 +217,19 @@ function judgeScreenshot_(f) {
     const days = (new Date(today).getTime() - new Date(f.date).getTime()) / 86400000;
     if (days > 45) warnings.push('This payment is ' + Math.round(days) + ' days old. Check the date before approving.');
   }
-  if (f.reference) {
-    const dup = getAllRows_(SH.PAYMENTS).find(r => String(r[COL.PAYMENTS.REFERENCE - 1]).replace(/\s/g, '').toLowerCase() === f.reference.toLowerCase() &&
-      r[COL.PAYMENTS.METHOD - 1] !== 'VOID' && !String(r[COL.PAYMENTS.PAYMENT_ID - 1]).startsWith('VOID'));
-    if (dup) {
-      const code = dup[COL.PAYMENTS.STUDENT_CODE - 1];
-      const row = getStudentRow_(code);
-      warnings.push('A payment with this reference is already recorded for ' + (row ? row[COL.STUDENTS.FULL_NAME - 1] : code) + ' (Rs ' + dup[COL.PAYMENTS.AMOUNT - 1] + ' on ' + fmtDate_(dup[COL.PAYMENTS.DATE - 1]) + '). It may be the same payment.');
-      base.duplicate = true;
-    }
-  }
+  if (f.status !== 'SUCCESS') warnings.push('I could not see that this payment succeeded. Check the screenshot before approving.');
+  const refWarning = referenceWarning_(f.reference);
+  if (refWarning) { warnings.push(refWarning); base.duplicate = true; }
   const m = matchPayer_(f);
   return Object.assign(base, { status: 'OK', candidates: m.candidates, confident: m.confident });
 }
 
-/** The owner picked a student: build the normal payment proposal (writes nothing). */
+/** The owner picked a student: build the normal payment proposal (writes nothing). p.warnings: what readScreenshot warned about. */
 function proposeFromScreenshot(p, user) {
   assertOwner_('proposeFromScreenshot');
   const r = toolProposePayment_({
     student_code: p.student_code, amount: p.amount, date: p.date, method: 'UPI', reference: p.reference || '', mode: 'OLDEST_FIRST'
-  }, user || currentUser_());
+  }, user || currentUser_(), (Array.isArray(p.warnings) ? p.warnings : []).slice(0, 5).map(w => String(w).substring(0, 300)));
   if (r.error) throw new Error(String(r.error).replace(/^propose_payment failed: /, ''));
   return r.proposal;
 }

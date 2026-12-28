@@ -239,6 +239,37 @@ function countSamePayments_(studentCode, payment) {
   ).length;
 }
 
+/** Recorded payments of any student with this reference (spaces, capitals and the "(Moved from ...)" note on a moved payment are ignored). */
+function paymentsWithReference_(reference) {
+  const key = v => String(v || '').replace(/\s/g, '').toLowerCase();
+  if (!key(reference)) return [];
+  // Only the recorded side loses the note, so moving a payment does not warn about the payment being moved.
+  const recorded = v => key(String(v || '').replace(/\(Moved from [^)]*\)/g, ''));
+  return getAllRows_(SH.PAYMENTS).filter(r => recorded(r[COL.PAYMENTS.REFERENCE - 1]) === key(reference) &&
+    r[COL.PAYMENTS.METHOD - 1] !== 'VOID' && !String(r[COL.PAYMENTS.PAYMENT_ID - 1]).startsWith('VOID'));
+}
+
+/** Warning text when a payment, or a demo-round advance, with this reference is already recorded, or ''. */
+function referenceWarning_(reference) {
+  const dup = paymentsWithReference_(reference)[0];
+  if (!dup) return advanceReferenceWarning_(reference);
+  const code = dup[COL.PAYMENTS.STUDENT_CODE - 1];
+  const row = getStudentRow_(code);
+  return 'A payment with this reference is already recorded for ' + (row ? row[COL.STUDENTS.FULL_NAME - 1] : code) + ' (Rs ' + dup[COL.PAYMENTS.AMOUNT - 1] + ' on ' + fmtDate_(dup[COL.PAYMENTS.DATE - 1]) + '). It may be the same payment.';
+}
+
+/** The same check for demo-round advances. APPLIED ones are already normal payments. */
+function advanceReferenceWarning_(reference) {
+  const A = COL.PROSPECT_PAYMENTS, key = v => String(v || '').replace(/\s/g, '').toLowerCase();
+  if (!key(reference)) return '';
+  const adv = rowsOrEmpty_(SH.PROSPECT_PAYMENTS).find(r => key(r[A.REFERENCE - 1]) === key(reference) &&
+    [ADVANCE_STATE.HELD, ADVANCE_STATE.REFUNDED].indexOf(r[A.STATE - 1]) >= 0);
+  if (!adv) return '';
+  const parent = getAllRows_(SH.PROSPECTS).find(r => r[COL.PROSPECTS.PROSPECT_ID - 1] === adv[A.PROSPECT_ID - 1]);
+  return 'An advance with this reference is already recorded for ' + (parent ? parent[COL.PROSPECTS.PARENT_NAME - 1] : 'a demo-round parent') +
+    ' (demo round, Rs ' + adv[A.AMOUNT - 1] + ' on ' + fmtDate_(adv[A.DATE - 1]) + '). It may be the same payment.';
+}
+
 /**
  * Stop if the books changed after this proposal was prepared, for example when a second
  * approval card for the same dues was approved first. Call only while holding the script lock.
@@ -246,6 +277,9 @@ function countSamePayments_(studentCode, payment) {
 function assertProposalStillValid_(proposal) {
   if (isDuplicatePayment_(proposal.student_code, proposal.payment)) {
     throw new Error('DUPLICATE PAYMENT DETECTED: this payment is already recorded. Nothing new was saved.');
+  }
+  if (proposal.same_reference !== undefined && paymentsWithReference_(proposal.payment.reference).length > proposal.same_reference) {
+    throw new Error('A payment with the same reference was recorded after this was prepared. Nothing new was saved. If one transfer covers two students, please prepare this one again.');
   }
   const outstanding = {};
   getChargesForStudent_(proposal.student_code).forEach(c => { outstanding[c.charge_id] = c.outstanding; });
@@ -276,6 +310,7 @@ function assertProposalStillValid_(proposal) {
  * @param {string}   [p.reference]   - UPI ref / cheque no etc.
  * @param {string[]} [p.target_months] - 'YYYY-MM' list if owner specifies months.
  * @param {string}   [p.user]
+ * @param {string[]} [p.warnings]    - Extra warnings to show on the card.
  *
  * @return {Object} proposal with:
  *   token, student_code, student_name, payment, allocations, unallocated,
@@ -359,7 +394,8 @@ function proposePayment(p) {
   });
 
   // ── Warnings ──
-  const warnings = [];
+  const refWarning = referenceWarning_(p.reference);
+  const warnings = Array.from(new Set((p.warnings || []).concat(refWarning || [])));
   if (unallocated > 0 && !p.target_months) {
     warnings.push(`Rs ${unallocated} is unallocated (payment exceeds all current dues). It will be preserved as credit on this payment record. Do you want to advance-allocate it to future months?`);
   }
@@ -385,6 +421,7 @@ function proposePayment(p) {
     pending_items_table    : pendingItemsTable,
     advance_charges_created: advanceCreated,
     same_payments          : samePayments,
+    same_reference         : paymentsWithReference_(p.reference).length,
     warnings,
     expires_at             : expiresAt
   };
